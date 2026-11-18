@@ -11,9 +11,11 @@
   bạn nhập một lần, trang giữ trong localStorage của trình duyệt này và gửi
   kèm header Authorization: Bearer. Ai xem source cũng không thấy gì.
 
-  Hai endpoint, cùng một secret:
+  Các endpoint, cùng một secret:
     GET /v1/internal/stats          số đếm, không PII
     GET /v1/internal/stats/detail   email, space, chuỗi sự kiện (CÓ PII)
+    GET /v1/internal/stats/feedback phản hồi gửi từ app (CÓ PII), ?status=open|handled
+    PUT /v1/internal/stats/feedback/:id/handled   tick "Đã xử lý" — chỗ GHI duy nhất
   Vì secret giờ mở được email và ghi chú khoản chi, đừng tick "nhớ secret"
   trên máy dùng chung.
 
@@ -137,6 +139,23 @@
   .ev .amt{font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
   .ev .l2{color:var(--body);margin-top:2px;overflow-wrap:anywhere}
   .ev .note{color:var(--ink);font-style:italic}
+
+  /* feedback */
+  .fb{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:8px;font-size:13px}
+  .fb .l1{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
+  .fb .msgtext{color:var(--ink);font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 6px}
+  .fb .meta{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+  .fb .photos{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .fb .photos a{display:block;width:96px;height:96px;border-radius:10px;border:1px solid var(--border);background:var(--grid);overflow:hidden}
+  .fb .photos img{width:100%;height:100%;object-fit:cover;display:block}
+  .fb .done-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px solid var(--grid)}
+  .fb .done-box{display:inline-flex;align-items:center;gap:8px;margin:0;font-size:13px;font-weight:600;color:var(--body);cursor:pointer}
+  .fb .done-box input{width:18px;height:18px;margin:0;padding:0;accent-color:var(--ok);cursor:pointer}
+  .fb .done-box input:disabled{cursor:wait}
+  .fb.done{background:var(--bg)}
+  .fb.done .done-box{color:var(--ok)}
+  .fb.done .msgtext,.fb.done .meta,.fb.done .photos{opacity:.6}
+  .tabs .n.hot{color:#fff;background:var(--coral);border-radius:999px;padding:0 7px;font-size:12px;font-weight:600}
 </style>
 </head>
 <body>
@@ -175,6 +194,7 @@
     <button type="button" role="tab" data-tab="users">Người dùng <span class="n" id="n-users"></span></button>
     <button type="button" role="tab" data-tab="spaces">Space <span class="n" id="n-spaces"></span></button>
     <button type="button" role="tab" data-tab="events">Chuỗi sự kiện <span class="n" id="n-events"></span></button>
+    <button type="button" role="tab" data-tab="feedback">Phản hồi <span class="n" id="n-feedback"></span></button>
   </nav>
 
   <section id="tab-overview" hidden>
@@ -234,6 +254,26 @@
     <div id="e-list"></div>
   </section>
 
+  <section id="tab-feedback" hidden>
+    <div class="toolbar">
+      <input id="f-q" type="search" placeholder="Tìm nội dung, email, phiên bản…" aria-label="Tìm phản hồi">
+      <select id="f-s" aria-label="Trạng thái xử lý">
+        <option value="open">Chưa xử lý</option>
+        <option value="handled">Đã xử lý</option>
+        <option value="">Mọi trạng thái</option>
+      </select>
+      <select id="f-f" aria-label="Loại phản hồi">
+        <option value="all">Mọi loại</option>
+        <option value="bug">Báo lỗi</option>
+        <option value="idea">Đề xuất</option>
+        <option value="other">Góp ý</option>
+      </select>
+      <span class="count" id="f-count"></span>
+    </div>
+    <div id="f-list"></div>
+    <div style="text-align:center;margin-top:10px"><button type="button" id="f-more" hidden>Xem thêm</button></div>
+  </section>
+
   <p class="foot" id="foot"></p>
 </main>
 <div class="tip" id="tip" role="tooltip"></div>
@@ -253,13 +293,25 @@
     tab: store.get("stats.tab") || "overview",
     uSort: { key: "created_at", dir: -1 },
     sSort: { key: "created_at", dir: -1 },
-    evUser: null, evSpace: null
+    evUser: null, evSpace: null,
+    // GET /v1/internal/stats/feedback: newest first, a page at a time, of
+    // the status chosen. feedbackOpen: how many are not handled, of all of
+    // them; null when the backend predates the tick (migration 000094).
+    feedback: null, feedbackNext: "", feedbackError: null, feedbackOpen: null
   };
+  // A photo's bytes, read once with the secret, kept as an object URL.
+  var photoURLs = {};
+  // Each read of the feedback list; an answer to an older one is dropped.
+  var fbSeq = 0;
+  // Ticks on their way to the server, by message id.
+  var fbPending = {};
 
   $("base").value = store.get("stats.base") || DEFAULT_BASE;
   if (store.get("stats.secret")) { $("secret").value = store.get("stats.secret"); $("remember").checked = true; }
   $("auto").checked = store.get("stats.auto") === "1";
   $("days").value = store.get("stats.days") || "30";
+  $("f-s").value = store.get("stats.fbStatus") != null ? store.get("stats.fbStatus") : "open";
+  if ($("f-s").selectedIndex < 0) $("f-s").value = "open";
 
   var timer = null;
   function schedule(){
@@ -333,7 +385,7 @@
     state.tab = name; store.set("stats.tab", name);
     var btns = $("tabs").querySelectorAll("button");
     for (var i = 0; i < btns.length; i++) btns[i].setAttribute("aria-selected", btns[i].getAttribute("data-tab") === name ? "true" : "false");
-    ["overview","users","spaces","events"].forEach(function(t){ $("tab-" + t).hidden = (t !== name); });
+    ["overview","users","spaces","events","feedback"].forEach(function(t){ $("tab-" + t).hidden = (t !== name); });
     if (name === "overview") drawCharts();
   }
   $("tabs").addEventListener("click", function(e){
@@ -689,6 +741,143 @@
     showTab("events"); renderEvents(); window.scrollTo({ top: $("tabs").offsetTop - 8, behavior: "smooth" });
   });
 
+  // ── feedback (Settings › "Góp ý & báo lỗi", migration 000088) ───────
+  // The "Đã xử lý" tick (migration 000094): the list is read by status on
+  // the server (so "Xem thêm" pages the right ones); a message ticked or
+  // unticked stays where it is until the next read, so a slip can be undone.
+  var FB_KIND = { bug: "Báo lỗi", idea: "Đề xuất", other: "Góp ý" };
+  var FB_EMPTY = { open: "Đã xử lý hết phản hồi.", handled: "Chưa có phản hồi nào được đánh dấu đã xử lý.", "": "Chưa có phản hồi nào." };
+  function apiBase(){ return ($("base").value || DEFAULT_BASE).replace(/\/+$/, ""); }
+  function feedbackURL(cursor){
+    var s = $("f-s").value;
+    return apiBase() + "/v1/internal/stats/feedback?limit=50" + (s ? "&status=" + encodeURIComponent(s) : "") + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+  }
+  function takeFeedback(p, more){
+    state.feedback = (more ? state.feedback || [] : []).concat(p.items || []);
+    state.feedbackNext = p.next || "";
+    state.feedbackOpen = typeof p.open_count === "number" ? p.open_count : null;
+    state.feedbackError = null;
+  }
+  // The tab says how many are left to handle (or, from an older backend,
+  // how many were read).
+  function feedbackBadge(){
+    var n = $("n-feedback");
+    n.className = "n"; n.title = "";
+    if (!state.feedback) { n.textContent = ""; return; }
+    if (state.feedbackOpen == null) { n.textContent = fmtInt(state.feedback.length) + (state.feedbackNext ? "+" : ""); return; }
+    n.textContent = state.feedbackOpen ? fmtInt(state.feedbackOpen) : "";
+    if (state.feedbackOpen) { n.className = "n hot"; n.title = fmtInt(state.feedbackOpen) + " phản hồi chưa xử lý"; }
+  }
+  function doneRow(f){
+    return '<label class="done-box"><input type="checkbox" data-handle="' + esc(f.id) + '"' + (f.handled_at ? " checked" : "") + (fbPending[f.id] ? " disabled" : "") + '> Đã xử lý</label>' +
+      '<span class="dim" data-handled-at>' + (f.handled_at ? "lúc " + dt(f.handled_at) : "") + '</span>';
+  }
+  function renderFeedback(){
+    var host = $("f-list");
+    var canHandle = state.feedbackOpen != null;
+    $("f-s").hidden = state.feedback != null && !canHandle;
+    if (state.feedbackError) { host.innerHTML = '<div class="card dim">' + esc(state.feedbackError) + '</div>'; $("f-count").textContent = ""; $("f-more").hidden = true; return; }
+    var items = state.feedback || [];
+    var q = $("f-q").value.trim().toLowerCase(), kind = $("f-f").value;
+    var shown = items.filter(function(f){
+      if (kind !== "all" && f.kind !== kind) return false;
+      if (!q) return true;
+      return [f.message, f.user_email, f.user_name, f.app_version, f.platform, f.os_version].join(" ").toLowerCase().indexOf(q) >= 0;
+    });
+    $("f-count").textContent = fmtInt(shown.length) + " / " + fmtInt(items.length) + (state.feedbackNext ? "+" : "") +
+      (canHandle ? " · " + fmtInt(state.feedbackOpen) + " chưa xử lý" : "");
+    $("f-more").hidden = !state.feedbackNext;
+    var note = state.feedback && !canHandle
+      ? '<div class="card dim" style="margin-bottom:8px">Server chưa có đánh dấu "Đã xử lý" — chạy make migrate-render (migration 000094), deploy backend mới, rồi bấm Đọc lại.</div>'
+      : "";
+    if (!shown.length) { host.innerHTML = note + '<div class="empty">' + (items.length ? "Không có phản hồi khớp." : (canHandle ? FB_EMPTY[$("f-s").value] : FB_EMPTY[""])) + '</div>'; return; }
+    host.innerHTML = note + shown.map(function(f){
+      var meta = [f.app_version, f.platform, f.os_version, f.locale].filter(Boolean).map(esc).join(" · ");
+      var photos = (f.photos || []).map(function(p){
+        return '<a href="#" data-photo="' + esc(p.id) + '" title="Mở ảnh"><img alt="Ảnh đính kèm" data-photo-img="' + esc(p.id) + '"></a>';
+      }).join("");
+      return '<div class="fb' + (f.handled_at ? " done" : "") + '" data-fb="' + esc(f.id) + '">' +
+        '<div class="l1"><span class="badge' + (f.kind === "bug" ? " warn" : f.kind === "idea" ? " on" : "") + '">' + esc(FB_KIND[f.kind] || f.kind) + '</span>' +
+        '<span class="who">' + esc(f.user_email || "(không email)") + '</span>' +
+        '<span class="dim">' + esc(f.user_name) + (f.user_deleted ? " · đã xoá tài khoản" : "") + '</span>' +
+        '<span class="dim" style="margin-left:auto">' + fmtTime(f.created_at) + '</span></div>' +
+        '<div class="msgtext">' + esc(f.message) + '</div>' +
+        (meta ? '<div class="meta">' + meta + '</div>' : '') +
+        (photos ? '<div class="photos">' + photos + '</div>' : '') +
+        (canHandle ? '<div class="done-row">' + doneRow(f) + '</div>' : '') +
+        '</div>';
+    }).join("");
+    loadPhotos();
+  }
+  // Each photo shown is read with the secret (an <img src> cannot send it).
+  function loadPhotos(){
+    var base = apiBase();
+    var secret = $("secret").value.trim();
+    var imgs = $("f-list").querySelectorAll("img[data-photo-img]");
+    Array.prototype.forEach.call(imgs, function(img){
+      var id = img.getAttribute("data-photo-img");
+      if (photoURLs[id]) { img.src = photoURLs[id]; return; }
+      fetch(base + "/v1/internal/stats/feedback/photos/" + encodeURIComponent(id), { headers: { "Authorization": "Bearer " + secret }, cache: "no-store" })
+        .then(function(res){ if (!res.ok) throw new Error("HTTP " + res.status); return res.blob(); })
+        .then(function(b){ photoURLs[id] = URL.createObjectURL(b); img.src = photoURLs[id]; })
+        .catch(function(){ img.alt = "Không đọc được ảnh"; });
+    });
+  }
+  // Another status: the list again from its first page.
+  function reloadFeedback(){
+    var secret = $("secret").value.trim();
+    if (!secret || !state.feedback) return;
+    var seq = ++fbSeq;
+    $("f-more").hidden = true;
+    $("f-list").innerHTML = '<div class="empty">Đang đọc…</div>';
+    getJSON(feedbackURL(""), secret)
+      .then(function(p){ if (seq !== fbSeq) return; takeFeedback(p, false); renderFeedback(); feedbackBadge(); })
+      .catch(function(err){
+        if (seq !== fbSeq) return;
+        $("f-list").innerHTML = '<div class="card dim">' + esc("Không đọc được phản hồi: " + String(err.message || err)) + '</div>';
+      });
+  }
+  $("f-q").addEventListener("input", renderFeedback);
+  $("f-f").addEventListener("change", renderFeedback);
+  $("f-s").addEventListener("change", function(){ store.set("stats.fbStatus", $("f-s").value); reloadFeedback(); });
+  $("f-list").addEventListener("click", function(e){
+    var a = e.target.closest("a[data-photo]"); if (!a) return;
+    e.preventDefault();
+    var url = photoURLs[a.getAttribute("data-photo")]; if (url) window.open(url, "_blank", "noopener");
+  });
+  // The tick: PUT, then this card alone is redrawn; refused, it goes back.
+  $("f-list").addEventListener("change", function(e){
+    var box = e.target.closest("input[data-handle]"); if (!box) return;
+    var id = box.getAttribute("data-handle"), want = box.checked;
+    fbPending[id] = true; box.disabled = true;
+    sendJSON("PUT", apiBase() + "/v1/internal/stats/feedback/" + encodeURIComponent(id) + "/handled", $("secret").value.trim(), { handled: want })
+      .then(function(r){
+        var f = null;
+        (state.feedback || []).forEach(function(x){ if (x.id === id) { x.handled_at = r.handled_at; f = x; } });
+        state.feedbackOpen = r.open_count;
+        delete fbPending[id];
+        var card = $("f-list").querySelector('[data-fb="' + id + '"]');
+        if (card && f) { card.classList.toggle("done", !!f.handled_at); card.querySelector(".done-row").innerHTML = doneRow(f); }
+        feedbackBadge();
+        $("f-count").textContent = $("f-count").textContent.replace(/· [\d.,]+ chưa xử lý$/, "· " + fmtInt(state.feedbackOpen) + " chưa xử lý");
+      })
+      .catch(function(err){
+        delete fbPending[id];
+        box.checked = !want; box.disabled = false;
+        say(err && err.status === 404
+          ? "Phản hồi này không còn nữa (tài khoản gửi đã bị xoá?) — bấm Đọc để tải lại."
+          : "Không lưu được \"Đã xử lý\": " + String((err && err.message) || err), "err");
+      });
+  });
+  $("f-more").addEventListener("click", function(){
+    var seq = fbSeq;
+    $("f-more").disabled = true;
+    getJSON(feedbackURL(state.feedbackNext), $("secret").value.trim())
+      .then(function(p){ if (seq !== fbSeq) return; takeFeedback(p, true); renderFeedback(); feedbackBadge(); })
+      .catch(function(err){ say("Không đọc thêm được phản hồi: " + String(err.message || err), "err"); })
+      .then(function(){ $("f-more").disabled = false; });
+  });
+
   // ── render & load ────────────────────────────────────────────────────
   function render(){
     $("tabs").hidden = false;
@@ -700,8 +889,9 @@
     ["users","spaces","events"].forEach(function(t){
       var b = $("tabs").querySelector('[data-tab="' + t + '"]'); b.hidden = !d;
     });
-    if (!d && state.tab !== "overview") state.tab = "overview";
-    renderDetailOverview(); renderUsers(); renderSpaces(); renderEvents();
+    if (!d && state.tab !== "overview" && state.tab !== "feedback") state.tab = "overview";
+    feedbackBadge();
+    renderDetailOverview(); renderUsers(); renderSpaces(); renderEvents(); renderFeedback();
     showTab(state.tab);
     $("foot").textContent = "Hoạt động gần nhất: " + fmtTime(state.stats.last_activity_at) + " · Đọc lúc: " + fmtTime(state.stats.generated_at);
   }
@@ -720,6 +910,14 @@
       })
       .then(function(j){ return j.data || j; });
   }
+  function sendJSON(method, url, secret, body){
+    return fetch(url, { method: method, headers: { "Authorization": "Bearer " + secret, "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store" })
+      .then(function(res){
+        if (!res.ok) { var e = new Error(statusError(res)); e.status = res.status; throw e; }
+        return res.json();
+      })
+      .then(function(j){ return j.data || j; });
+  }
 
   function load(){
     var base = ($("base").value || DEFAULT_BASE).replace(/\/+$/, "");
@@ -731,10 +929,13 @@
 
     var ctl = new AbortController(); var t = setTimeout(function(){ ctl.abort(); }, 70000);
     var detailURL = base + "/v1/internal/stats/detail?days=" + encodeURIComponent($("days").value) + "&limit=1000";
+    var seq = ++fbSeq;
     Promise.all([
       getJSON(base + "/v1/internal/stats", secret, ctl.signal),
       // the counts still render when the detail route is missing (older backend)
-      getJSON(detailURL, secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; })
+      getJSON(detailURL, secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; }),
+      // and when the feedback route is (a backend before migration 000088)
+      getJSON(feedbackURL(""), secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; })
     ])
       .then(function(r){
         clearTimeout(t);
@@ -750,6 +951,18 @@
           state.detailError = missing
             ? "Server chưa có /v1/internal/stats/detail — bản backend trên Render cũ hơn trang này. Deploy commit mới nhất (Render → Manual Deploy → Deploy latest commit nếu auto-deploy đang tắt), đợi build xong rồi bấm Đọc lại."
             : "Không đọc được phần chi tiết: " + String((e && e.message) || e);
+        }
+        // A status picked while this read ran started its own, newer read:
+        // what that one brings is kept.
+        if (seq === fbSeq) {
+          if (r[2].ok) takeFeedback(r[2].ok, false);
+          else {
+            var fe = r[2].err;
+            state.feedback = null; state.feedbackNext = ""; state.feedbackOpen = null;
+            state.feedbackError = fe && (fe.status === 404 || /Failed to fetch|NetworkError|Load failed/.test(String(fe.message)))
+              ? "Server chưa có /v1/internal/stats/feedback — deploy bản backend có migration 000088 (bảng feedback), chạy make migrate-render, rồi bấm Đọc lại."
+              : "Không đọc được phản hồi: " + String((fe && fe.message) || fe);
+          }
         }
         render(); say("", "");
       })
