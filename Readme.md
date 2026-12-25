@@ -34,6 +34,12 @@ committing — a value corrected later stays readable in the old commit forever.
 
 Nothing else belongs in this repo. No `.env`, no notes, no screenshots.
 
+**One exception: `stats.html`** — the owner's internal stats page (counts, users, feedback with its
+"Đã xử lý" tick). This is its **only copy**; the backend repo no longer keeps one, so edit it here.
+It holds **no secret**: the reader pastes `STATS_API_SECRET` and the browser keeps it. It works only
+from the origin set as `STATS_CORS_ORIGIN` on the backend (`https://<user>.github.io`). Push it after
+the backend that serves any new route it calls.
+
 ## Where the URLs are used
 
 - **App Store Connect** — Privacy Policy URL, Support URL (both required fields), and the Terms URL as your EULA.

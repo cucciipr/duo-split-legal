@@ -4,29 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DuoSplit — số liệu</title>
-<meta name="description" content="Trang nội bộ đọc GET /v1/internal/stats và /v1/internal/stats/detail: số đếm, người dùng, space và chuỗi sự kiện.">
+<meta name="description" content="Trang nội bộ đọc GET /v1/internal/stats và /v1/internal/stats/features: số đếm và mức dùng từng tính năng, không có dữ liệu cá nhân.">
 <meta name="robots" content="noindex, nofollow">
 <!--
   Trang tĩnh, không phụ thuộc gì bên ngoài. Secret KHÔNG nằm trong file này:
   bạn nhập một lần, trang giữ trong localStorage của trình duyệt này và gửi
   kèm header Authorization: Bearer. Ai xem source cũng không thấy gì.
 
-  Các endpoint, cùng một secret:
-    GET /v1/internal/stats          số đếm, không PII
-    GET /v1/internal/stats/detail   email, space, chuỗi sự kiện (CÓ PII)
-    GET /v1/internal/stats/feedback phản hồi gửi từ app (CÓ PII), ?status=open|handled
+  Các endpoint trang đọc, cùng một secret:
+    GET /v1/internal/stats            số đếm, không PII
+    GET /v1/internal/stats/features   mức dùng từng tính năng, phễu, chuỗi
+                                      theo ngày — chỉ số đếm, không PII
+    GET /v1/internal/stats/feedback   phản hồi gửi từ app (CÓ PII), ?status=open|handled
     PUT /v1/internal/stats/feedback/:id/handled   tick "Đã xử lý" — chỗ GHI duy nhất
-  Vì secret giờ mở được email và ghi chú khoản chi, đừng tick "nhớ secret"
-  trên máy dùng chung.
+  Chỉ số liệu tổng hợp: không có danh sách người dùng, space hay chuỗi sự
+  kiện (route /v1/internal/stats/detail đã bị xoá khỏi backend). Tab Phản hồi
+  là chỗ duy nhất có email người gửi, nên vẫn đừng tick "nhớ secret" trên máy
+  dùng chung.
 
   Origin của trang phải đúng bằng STATS_CORS_ORIGIN trên Render
   (https://<owner>.github.io) — khác một ký tự là trình duyệt chặn (lỗi
   hiện là "network error", không phải 403, vì server cố ý không trả header
   CORS cho origin lạ).
 
-  Mọi chuỗi đến từ người dùng (email, tên, ghi chú, tên space) đều đi qua
-  esc() trước khi vào innerHTML — trang giữ secret, một ghi chú chứa <script>
-  không được phép chạy ở đây.
+  Mọi chuỗi đến từ server (nội dung phản hồi, email người gửi, khoá tính
+  năng) đều đi qua esc() trước khi vào innerHTML — trang giữ secret, một
+  phản hồi chứa <script> không được phép chạy ở đây.
 -->
 <style>
   :root{
@@ -67,6 +70,7 @@
   .card.hero{grid-column:1/-1;border-color:var(--coral)}
   .card.hero .v{font-size:40px;color:var(--coral)}
   .card.hero .k{color:var(--ink);font-weight:600;font-size:13px}
+  .card .note{font-size:12px;color:var(--body);margin-top:4px}
   .card.hero .note{font-size:13px;color:var(--body);margin-top:6px}
   h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:22px 0 10px}
   .foot{margin-top:24px;font-size:12px;color:var(--muted)}
@@ -83,8 +87,6 @@
   .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
   .toolbar input[type=search]{flex:1 1 220px;width:auto;padding:8px 12px;font-size:14px}
   .toolbar .count{font-size:13px;color:var(--muted);margin-left:auto}
-  .chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;background:var(--coral-soft);color:var(--ink);border-radius:999px;padding:4px 6px 4px 10px}
-  .chip button{background:none;color:var(--body);padding:0 6px;font-size:15px;line-height:1;align-self:auto}
 
   /* tables */
   .tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--border);border-radius:14px}
@@ -92,14 +94,10 @@
   th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--grid);vertical-align:top;white-space:nowrap}
   tr:last-child td{border-bottom:0}
   th{font-size:12px;font-weight:600;color:var(--muted);position:sticky;top:0;background:var(--card)}
-  th.sort{cursor:pointer;user-select:none}
-  th.sort:hover{color:var(--ink)}
   td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
   tbody tr:hover{background:var(--hover)}
   .who{font-weight:600;color:var(--ink)}
   .dim{color:var(--muted);font-size:12px}
-  .link{background:none;border:0;padding:0;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-align:left;text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:3px;align-self:auto}
-  .link:hover{text-decoration-color:var(--coral)}
   .badge{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--grid);color:var(--body);white-space:nowrap}
   .badge.on{background:var(--ok-soft);color:var(--ink)}
   .badge.warn{background:var(--coral-soft);color:var(--ink)}
@@ -131,14 +129,20 @@
   .fstep .num small{color:var(--muted);margin-left:4px}
   @media(max-width:520px){.fstep{grid-template-columns:1fr 70px}.fstep .fbar{grid-column:1/-1;grid-row:2}}
 
-  /* timeline */
-  .day{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:14px 4px 6px}
-  .ev{display:grid;grid-template-columns:48px 1fr;gap:10px;padding:10px 12px;background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:6px;font-size:13px}
-  .ev .tm{color:var(--muted);font-variant-numeric:tabular-nums;padding-top:1px}
-  .ev .l1{display:flex;gap:8px;flex-wrap:wrap;align-items:baseline}
-  .ev .amt{font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
-  .ev .l2{color:var(--body);margin-top:2px;overflow-wrap:anywhere}
-  .ev .note{color:var(--ink);font-style:italic}
+  /* features: one row per feature, bar = share of the window's active people */
+  .flist{padding:4px 0}
+  .frow{display:grid;grid-template-columns:minmax(170px,300px) 1fr 190px;gap:12px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--grid);font-size:13px}
+  .frow:last-child{border-bottom:0}
+  .frow:hover{background:var(--hover)}
+  .frow .ft{font-weight:600;color:var(--ink);display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+  .frow .fn{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .frow .fn b{font-size:15px}
+  .frow .fn small{color:var(--muted);margin-left:4px}
+  .frow.zero .ft,.frow.zero .fn b{color:var(--muted)}
+  .grp{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:12px 14px 4px;border-bottom:1px solid var(--grid)}
+  .explain{font-size:13px;color:var(--body);margin:14px 0 8px}
+  #ft-tools{margin-top:16px}
+  @media(max-width:620px){.frow{grid-template-columns:1fr auto}.frow .fbar{grid-column:1/-1;grid-row:2}}
 
   /* feedback */
   .fb{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:8px;font-size:13px}
@@ -161,7 +165,7 @@
 <body>
 <main>
   <h1>DuoSplit — số liệu</h1>
-  <p class="sub">Số đếm từ <code>/v1/internal/stats</code>; người dùng, space và chuỗi sự kiện từ <code>/v1/internal/stats/detail</code>. Có email và ghi chú — dữ liệu nội bộ, đừng chia sẻ màn hình này.</p>
+  <p class="sub">Người dùng đang dùng tính năng nào, bao nhiêu — từ <code>/v1/internal/stats/features</code> và <code>/v1/internal/stats</code>. Chỉ có số đếm, không có email, tên hay ghi chú; tab Phản hồi là chỗ duy nhất có email người gửi.</p>
 
   <form id="f" autocomplete="off">
     <div>
@@ -190,68 +194,26 @@
   <div id="msg" class="msg"></div>
 
   <nav class="tabs" id="tabs" role="tablist" hidden>
+    <button type="button" role="tab" data-tab="features">Tính năng <span class="n" id="n-features"></span></button>
     <button type="button" role="tab" data-tab="overview">Tổng quan</button>
-    <button type="button" role="tab" data-tab="users">Người dùng <span class="n" id="n-users"></span></button>
-    <button type="button" role="tab" data-tab="spaces">Space <span class="n" id="n-spaces"></span></button>
-    <button type="button" role="tab" data-tab="events">Chuỗi sự kiện <span class="n" id="n-events"></span></button>
     <button type="button" role="tab" data-tab="feedback">Phản hồi <span class="n" id="n-feedback"></span></button>
   </nav>
 
+  <section id="tab-features" hidden>
+    <div id="ft-head"></div>
+    <div class="toolbar" id="ft-tools" hidden>
+      <p class="explain" id="ft-explain" style="margin:0;flex:1 1 320px"></p>
+      <select id="ft-sort" aria-label="Sắp xếp tính năng">
+        <option value="rank">Nhiều người dùng nhất</option>
+        <option value="group">Theo nhóm</option>
+      </select>
+    </div>
+    <div id="ft-list"></div>
+  </section>
+
   <section id="tab-overview" hidden>
     <div id="counts"></div>
-    <div id="detail-overview"></div>
-  </section>
-
-  <section id="tab-users" hidden>
-    <div class="toolbar">
-      <input id="u-q" type="search" placeholder="Tìm email hoặc tên…" aria-label="Tìm người dùng">
-      <select id="u-f" aria-label="Lọc người dùng">
-        <option value="all">Tất cả</option>
-        <option value="no_space">Chưa có space chung</option>
-        <option value="pending">Có space, chưa ghép đôi</option>
-        <option value="paired_silent">Đã ghép đôi, chưa tự ghi khoản chung</option>
-        <option value="writer">Có ghi khoản chi trong khoảng</option>
-        <option value="quiet">Im lặng hơn 7 ngày</option>
-        <option value="premium">Premium</option>
-      </select>
-      <span class="count" id="u-count"></span>
-    </div>
-    <div class="tablewrap"><table id="u-table"></table></div>
-  </section>
-
-  <section id="tab-spaces" hidden>
-    <div class="toolbar">
-      <input id="s-q" type="search" placeholder="Tìm tên space hoặc email…" aria-label="Tìm space">
-      <select id="s-f" aria-label="Lọc space">
-        <option value="all">Tất cả</option>
-        <option value="paired">Đã ghép đôi</option>
-        <option value="pending">Đang chờ</option>
-        <option value="archived">Đã đóng</option>
-        <option value="both">Cả hai cùng tự ghi</option>
-        <option value="one">Chỉ một người ghi</option>
-        <option value="none">Ghép rồi, chưa ai ghi</option>
-      </select>
-      <span class="count" id="s-count"></span>
-    </div>
-    <div class="tablewrap"><table id="s-table"></table></div>
-  </section>
-
-  <section id="tab-events" hidden>
-    <div class="toolbar">
-      <input id="e-q" type="search" placeholder="Tìm email, space, ghi chú, danh mục…" aria-label="Tìm sự kiện">
-      <select id="e-f" aria-label="Loại sự kiện">
-        <option value="all">Mọi loại</option>
-        <option value="expense">Khoản chi</option>
-        <option value="settlement">Thanh toán</option>
-        <option value="income">Thu nhập</option>
-        <option value="recurring">Chi định kỳ</option>
-        <option value="lifecycle">Đăng ký &amp; space</option>
-        <option value="other">Khác (thoả thuận, quỹ…)</option>
-      </select>
-      <span id="e-chips"></span>
-      <span class="count" id="e-count"></span>
-    </div>
-    <div id="e-list"></div>
+    <div id="feat-overview"></div>
   </section>
 
   <section id="tab-feedback" hidden>
@@ -288,12 +250,12 @@
     del: function(k){ try { localStorage.removeItem(k); } catch(e){} }
   };
 
+  var TABS = ["features", "overview", "feedback"];
   var state = {
-    stats: null, detail: null, detailError: null,
-    tab: store.get("stats.tab") || "overview",
-    uSort: { key: "created_at", dir: -1 },
-    sSort: { key: "created_at", dir: -1 },
-    evUser: null, evSpace: null,
+    // GET /v1/internal/stats/features: counts only (no id, name, email).
+    stats: null, features: null, featuresError: null,
+    // a tab saved by an older page (users, spaces, events) is gone
+    tab: TABS.indexOf(store.get("stats.tab")) >= 0 ? store.get("stats.tab") : "features",
     // GET /v1/internal/stats/feedback: newest first, a page at a time, of
     // the status chosen. feedbackOpen: how many are not handled, of all of
     // them; null when the backend predates the tick (migration 000094).
@@ -312,6 +274,7 @@
   $("days").value = store.get("stats.days") || "30";
   $("f-s").value = store.get("stats.fbStatus") != null ? store.get("stats.fbStatus") : "open";
   if ($("f-s").selectedIndex < 0) $("f-s").value = "open";
+  $("ft-sort").value = store.get("stats.ftSort") === "group" ? "group" : "rank";
 
   var timer = null;
   function schedule(){
@@ -344,48 +307,32 @@
     var d = new Date(iso); if (isNaN(d)) return esc(iso);
     return d.toLocaleString("vi-VN", { day:"2-digit", month:"2-digit", year:"numeric", hour:"2-digit", minute:"2-digit" });
   }
-  function dOnly(iso){
-    if (!iso) return "—";
-    var d = new Date(iso); if (isNaN(d)) return esc(iso);
-    return d.toLocaleDateString("vi-VN", { day:"2-digit", month:"2-digit", year:"numeric" });
-  }
   function fmtTime(iso){ return iso ? dt(iso) + " · " + ago(iso) : "chưa có"; }
-  function money(amount, cur){
-    if (amount == null || amount === "") return "";
-    var n = Number(amount);
-    var s = isNaN(n) ? String(amount) : n.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
-    return s + (cur ? " " + cur : "");
+  // a share as a whole percent, as HTML; a share that rounds to 0 but is
+  // not 0 says so
+  function fmtPct(part, whole){
+    if (!whole) return "—";
+    var p = part / whole * 100;
+    return p > 0 && p < 1 ? "&lt;1%" : Math.round(p) + "%";
   }
-  function days(iso){ return iso ? (Date.now() - new Date(iso).getTime()) / 86400000 : Infinity; }
   function card(k, v, hero, note){
-    return '<div class="card' + (hero ? ' hero' : '') + '"><div class="k">' + k + '</div><div class="v">' + fmtInt(v) + '</div>' + (note ? '<div class="note">' + note + '</div>' : '') + '</div>';
+    var val = typeof v === "string" ? esc(v) : fmtInt(v);
+    return '<div class="card' + (hero ? ' hero' : '') + '"><div class="k">' + k + '</div><div class="v">' + val + '</div>' + (note ? '<div class="note">' + note + '</div>' : '') + '</div>';
   }
   function section(title, cards){ return '<h2>' + title + '</h2><div class="grid">' + cards.join("") + '</div>'; }
-  function who(email, name){
-    if (!email && !name) return '<span class="dim">—</span>';
-    return '<div class="who">' + esc(email || "(không email)") + '</div>' + (name ? '<div class="dim">' + esc(name) + '</div>' : '');
-  }
-  function sortRows(rows, sort){
-    var k = sort.key, dir = sort.dir;
-    return rows.slice().sort(function(a, b){
-      var x = a[k], y = b[k];
-      if (x == null && y == null) return 0;
-      if (x == null) return 1;
-      if (y == null) return -1;
-      return (x < y ? -1 : x > y ? 1 : 0) * dir;
-    });
-  }
-  function th(label, key, sort, cls){
-    var mark = sort && sort.key === key ? (sort.dir < 0 ? " ↓" : " ↑") : "";
-    return '<th class="' + (key ? "sort " : "") + (cls || "") + '"' + (key ? ' data-sort="' + key + '"' : '') + '>' + label + mark + '</th>';
+  // a bar 0–100% wide; anything above 0 stays visible
+  function bar(part, whole){
+    var p = whole > 0 ? Math.min(100, part / whole * 100) : 0;
+    return '<div class="fbar"><span style="width:' + (part > 0 ? Math.max(1, p) : 0) + '%"></span></div>';
   }
 
   // ── tabs ─────────────────────────────────────────────────────────────
   function showTab(name){
+    if (TABS.indexOf(name) < 0) name = "features";
     state.tab = name; store.set("stats.tab", name);
     var btns = $("tabs").querySelectorAll("button");
     for (var i = 0; i < btns.length; i++) btns[i].setAttribute("aria-selected", btns[i].getAttribute("data-tab") === name ? "true" : "false");
-    ["overview","users","spaces","events","feedback"].forEach(function(t){ $("tab-" + t).hidden = (t !== name); });
+    TABS.forEach(function(t){ $("tab-" + t).hidden = (t !== name); });
     if (name === "overview") drawCharts();
   }
   $("tabs").addEventListener("click", function(e){
@@ -407,37 +354,150 @@
     $("counts").innerHTML = html;
   }
 
-  // ── overview: funnel + charts ────────────────────────────────────────
-  function renderDetailOverview(){
-    var host = $("detail-overview");
-    if (!state.detail) {
-      host.innerHTML = state.detailError ? '<h2>Chi tiết</h2><div class="card dim">' + esc(state.detailError) + '</div>' : "";
+  // ── features: who uses what, as counts ───────────────────────────────
+  // The server sends a stable key per feature; the label lives here. A key
+  // this page does not know yet (a newer backend) shows under "Khác".
+  var FEATURE_GROUPS = [["record", "Ghi chép"], ["split", "Chia & thanh toán"], ["recurring", "Định kỳ"],
+                        ["fund", "Quỹ chung"], ["personal", "Sổ riêng"], ["other", "Khác"]];
+  var FEATURE = {
+    couple_expense:    { g: "record", t: "Ghi khoản chi chung", d: "tự tay ghi trong space chung" },
+    personal_expense:  { g: "record", t: "Ghi khoản chi sổ riêng", d: "tự tay ghi trong sổ riêng" },
+    quick_entry:       { g: "record", t: "Ghi nhanh (widget)", d: "có dùng widget trong khoảng" },
+    income:            { g: "record", t: "Ghi thu nhập", d: "ghi tay, không tính khoản thu định kỳ" },
+    attachment:        { g: "record", t: "Đính ảnh hoá đơn", d: "ảnh đã tải lên xong" },
+    foreign_currency:  { g: "record", t: "Chi bằng ngoại tệ", d: "khoản chi có quy đổi tỷ giá" },
+    occasion:          { g: "record", t: "Tạo dịp", d: "chuyến đi, sự kiện…" },
+    "import":          { g: "record", t: "Nhập dữ liệu từ file", d: "lần nhập đã hoàn tất" },
+    custom_split:      { g: "split", t: "Chia khác thoả thuận", d: "tỷ lệ riêng, số tiền cụ thể hoặc theo món" },
+    agreement:         { g: "split", t: "Đổi thoả thuận chia", d: "tỷ lệ mặc định hoặc theo danh mục" },
+    settlement:        { g: "split", t: "Ghi thanh toán", d: "trả nợ giữa hai người" },
+    refund:            { g: "split", t: "Ghi hoàn tiền", d: "hoàn một phần hoặc cả khoản chi" },
+    payment_handle:    { g: "split", t: "Lưu tài khoản nhận tiền", d: "VietQR, PayPal…" },
+    recurring_rule:    { g: "recurring", t: "Tạo chi định kỳ", d: "quy tắc mới tạo" },
+    income_rule:       { g: "recurring", t: "Tạo thu định kỳ", d: "quy tắc mới tạo" },
+    fund:              { g: "fund", t: "Tạo quỹ", d: "" },
+    fund_transaction:  { g: "fund", t: "Nạp / rút quỹ", d: "góp, rút, điều chỉnh số dư" },
+    fund_expense:      { g: "fund", t: "Chi từ quỹ", d: "khoản chi trả một phần hoặc toàn bộ bằng quỹ" },
+    fund_planning:     { g: "fund", t: "Lập kế hoạch quỹ", d: "ngân sách, mục tiêu, góp định kỳ" },
+    personal_budget:   { g: "personal", t: "Đặt ngân sách sổ riêng", d: "" },
+    personal_transfer: { g: "personal", t: "Chuyển chi tiêu space về sổ riêng", d: "khi rời hoặc đóng space chung" }
+  };
+  function featureMeta(key){ return FEATURE[key] || { g: "other", t: key, d: "" }; }
+  function groupLabel(g){ var x = FEATURE_GROUPS.filter(function(p){ return p[0] === g; })[0]; return x ? x[1] : g; }
+  function byUse(a, b){
+    return (b.users - a.users) || (b.users_ever - a.users_ever) ||
+           (featureMeta(a.key).t < featureMeta(b.key).t ? -1 : 1);
+  }
+
+  function featureRow(u, active, showGroup){
+    var m = featureMeta(u.key);
+    var uses = u.uses != null ? fmtInt(u.uses) + " lần" : "không đếm số lần";
+    return '<div class="frow' + (u.users ? '' : ' zero') + '" data-k="' + esc(u.key) + '">' +
+      '<div><div class="ft">' + esc(m.t) + (showGroup ? ' <span class="badge">' + esc(groupLabel(m.g)) + '</span>' : '') + '</div>' +
+        (m.d ? '<div class="dim">' + esc(m.d) + '</div>' : '') + '</div>' +
+      bar(u.users, active) +
+      '<div class="fn"><b>' + fmtInt(u.users) + '</b> người<small>' + fmtPct(u.users, active) + '</small>' +
+        '<div class="dim">' + uses + ' · từng dùng ' + fmtInt(u.users_ever) + '</div></div>' +
+    '</div>';
+  }
+
+  function renderFeatures(){
+    var F = state.features;
+    $("ft-tools").hidden = !F;
+    if (!F) {
+      $("n-features").textContent = "";
+      $("ft-head").innerHTML = "";
+      $("ft-list").innerHTML = state.featuresError ? '<div class="card dim">' + esc(state.featuresError) + '</div>' : "";
       return;
     }
-    var d = state.detail, users = d.users || [];
-    var steps = [
-      ["Có tài khoản", users.length],
-      ["Có space chung đang mở", users.filter(function(u){ return u.couple_spaces > 0; }).length],
-      ["Đã ghép đôi", users.filter(function(u){ return u.paired_spaces > 0; }).length],
-      ["Tự ghi ≥ 1 khoản chung", users.filter(function(u){ return u.couple_expenses > 0; }).length],
-      ["Ghi khoản chi trong " + d.window_days + " ngày", users.filter(function(u){ return u.expenses_window > 0; }).length]
-    ];
-    var top = Math.max(1, steps[0][1]);
-    var f = '<div class="funnel">' + steps.map(function(s){
-      var pct = Math.round(s[1] / top * 100);
-      return '<div class="fstep"><span>' + s[0] + '</span><div class="fbar"><span style="width:' + Math.max(pct ? 1 : 0, pct) + '%"></span></div>' +
-             '<span class="num">' + fmtInt(s[1]) + '<small>' + pct + '%</small></span></div>';
-    }).join("") + '</div>';
-    var capped = users.length >= 2000 ? '<div class="dim" style="margin-top:8px">Tính trên 2.000 tài khoản mới nhất.</div>' : '';
+    var list = (F.features || []).slice(), active = F.active_users || 0, fn = F.funnel || {};
+    var used = list.filter(function(u){ return u.users > 0; }).length;
+    $("n-features").textContent = used + "/" + list.length;
 
-    var rows = (d.daily || []).slice().reverse().map(function(p){
-      return '<tr><td>' + esc(p.date) + '</td><td class="num">' + p.signups + '</td><td class="num">' + p.active_users + '</td><td class="num">' +
-             p.couple_expenses + '</td><td class="num">' + p.personal_expenses + '</td><td class="num">' + p.settlements + '</td></tr>';
+    var top = list.slice().sort(byUse)[0];
+    $("ft-head").innerHTML = '<div class="grid">' +
+      card("Người hoạt động · " + F.window_days + " ngày", active, false, "có ghi, mở app hoặc dùng widget") +
+      card("Ghi khoản chi trong khoảng", fn.wrote_in_window, false, fmtPct(fn.wrote_in_window, active) + " người hoạt động") +
+      card("Tính năng có người dùng", used + " / " + list.length, false, "trong " + F.window_days + " ngày") +
+      (top && top.users ? card("Dùng nhiều nhất", top.users, false, esc(featureMeta(top.key).t)) : "") +
+    '</div>';
+    $("ft-explain").innerHTML = "Thanh = tỷ lệ trên <b>" + fmtInt(active) + "</b> người hoạt động trong " + F.window_days +
+      " ngày. “Lần” là số lần dùng trong khoảng; “từng dùng” là số người đã dùng từ trước tới nay. Không tính tài khoản test.";
+
+    var html = "";
+    if ($("ft-sort").value === "group") {
+      FEATURE_GROUPS.forEach(function(g){
+        var rows = list.filter(function(u){ return featureMeta(u.key).g === g[0]; }).sort(byUse);
+        if (!rows.length) return;
+        html += '<div class="grp">' + esc(g[1]) + '</div>' + rows.map(function(u){ return featureRow(u, active, false); }).join("");
+      });
+    } else {
+      html = list.sort(byUse).map(function(u){ return featureRow(u, active, true); }).join("");
+    }
+    $("ft-list").innerHTML = '<div class="card flist" style="padding:0">' + (html || '<div class="empty">Chưa có số liệu tính năng.</div>') + '</div>';
+  }
+  $("ft-sort").addEventListener("change", function(){ store.set("stats.ftSort", $("ft-sort").value); renderFeatures(); });
+
+  // hover a feature: its numbers in one box
+  $("ft-list").addEventListener("mousemove", function(ev){
+    var row = ev.target.closest(".frow[data-k]"), tip = $("tip");
+    if (!row || !state.features) { tip.style.display = "none"; return; }
+    var u = (state.features.features || []).filter(function(x){ return x.key === row.getAttribute("data-k"); })[0];
+    if (!u) return;
+    var F = state.features, r = function(k, v){ return '<div class="r"><span>' + k + '</span><span>' + v + '</span></div>'; };
+    tip.innerHTML = '<b>' + esc(featureMeta(u.key).t) + '</b>' +
+      r("Người dùng · " + F.window_days + " ngày", fmtInt(u.users)) +
+      r("trên người hoạt động", fmtPct(u.users, F.active_users)) +
+      r("Số lần", u.uses != null ? fmtInt(u.uses) : "không đếm") +
+      r("Từng dùng", fmtInt(u.users_ever));
+    tip.style.display = "block";
+    var tx = ev.clientX + 14, ty = ev.clientY + 14;
+    if (tx + tip.offsetWidth > window.innerWidth - 8) tx = ev.clientX - tip.offsetWidth - 14;
+    if (ty + tip.offsetHeight > window.innerHeight - 8) ty = ev.clientY - tip.offsetHeight - 14;
+    tip.style.left = Math.max(8, tx) + "px"; tip.style.top = Math.max(8, ty) + "px";
+  });
+  $("ft-list").addEventListener("mouseleave", function(){ $("tip").style.display = "none"; });
+
+  // ── overview: funnel, trends, who the users are ──────────────────────
+  var BUCKET = { none: "Chưa bật thông báo", ios: "iOS", android: "Android", google: "Google", apple: "Apple",
+                 email: "Email", en: "English", vi: "Tiếng Việt", premium: "Premium", free: "Miễn phí" };
+  function bucketCard(title, sub, buckets, whole){
+    var rows = (buckets || []).map(function(b){
+      return '<div class="fstep"><span>' + esc(BUCKET[b.key] || b.key) + '</span>' + bar(b.count, whole) +
+             '<span class="num">' + fmtInt(b.count) + '<small>' + fmtPct(b.count, whole) + '</small></span></div>';
+    }).join("");
+    return '<div class="card chart"><div class="t">' + title + '</div><div class="s">' + sub + '</div>' +
+           '<div class="funnel">' + (rows || '<div class="dim">Chưa có.</div>') + '</div></div>';
+  }
+
+  function renderOverviewDetail(){
+    var host = $("feat-overview");
+    if (!state.features) {
+      host.innerHTML = state.featuresError ? '<h2>Phễu &amp; xu hướng</h2><div class="card dim">' + esc(state.featuresError) + '</div>' : "";
+      return;
+    }
+    var F = state.features, fn = F.funnel || {}, aud = F.audience || {}, accounts = fn.accounts || 0;
+    var steps = [
+      ["Có tài khoản", fn.accounts],
+      ["Có space chung đang mở", fn.with_couple_space],
+      ["Đã ghép đôi", fn.paired],
+      ["Tự ghi ≥ 1 khoản chung", fn.wrote_couple_expense],
+      ["Ghi khoản chi trong " + F.window_days + " ngày", fn.wrote_in_window]
+    ];
+    var funnel = '<div class="funnel">' + steps.map(function(s){
+      return '<div class="fstep"><span>' + s[0] + '</span>' + bar(s[1] || 0, accounts) +
+             '<span class="num">' + fmtInt(s[1]) + '<small>' + fmtPct(s[1] || 0, accounts) + '</small></span></div>';
+    }).join("") + '</div>';
+
+    var rows = (F.daily || []).slice().reverse().map(function(p){
+      return '<tr><td>' + esc(p.date) + '</td><td class="num">' + fmtInt(p.signups) + '</td><td class="num">' + fmtInt(p.active_users) + '</td><td class="num">' +
+             fmtInt(p.couple_expenses) + '</td><td class="num">' + fmtInt(p.personal_expenses) + '</td><td class="num">' + fmtInt(p.settlements) + '</td></tr>';
     }).join("");
 
+    var premium = typeof aud.premium === "number" ? aud.premium : 0;
     host.innerHTML =
-      '<h2>Phễu người dùng</h2><div class="card">' + f + capped + '</div>' +
-      '<h2>Xu hướng ' + d.window_days + ' ngày (ngày theo UTC)</h2>' +
+      '<h2>Phễu người dùng</h2><div class="card">' + funnel + '</div>' +
+      '<h2>Xu hướng ' + F.window_days + ' ngày (ngày theo UTC)</h2>' +
       '<div class="charts">' +
         '<div class="card chart" id="c-exp"></div>' +
         '<div class="card chart" id="c-active"></div>' +
@@ -446,7 +506,14 @@
       '</div>' +
       '<details class="days"><summary>Xem dạng bảng</summary><div class="tablewrap"><table>' +
         '<thead><tr><th>Ngày</th><th class="num">Đăng ký</th><th class="num">Hoạt động</th><th class="num">Chi chung</th><th class="num">Chi riêng</th><th class="num">Thanh toán</th></tr></thead>' +
-        '<tbody>' + rows + '</tbody></table></div></details>';
+        '<tbody>' + rows + '</tbody></table></div></details>' +
+      '<h2>Người dùng theo nhóm · trên ' + fmtInt(accounts) + ' tài khoản</h2>' +
+      '<div class="charts">' +
+        bucketCard("Thiết bị", "theo thông báo đẩy; một người có thể có cả hai", aud.platforms, accounts) +
+        bucketCard("Đăng nhập", "một người có thể liên kết nhiều cách", aud.providers, accounts) +
+        bucketCard("Ngôn ngữ", "ngôn ngữ của app", aud.locales, accounts) +
+        bucketCard("Gói", "premium còn hạn", [{ key: "premium", count: premium }, { key: "free", count: Math.max(0, accounts - premium) }], accounts) +
+      '</div>';
     drawCharts();
   }
 
@@ -475,8 +542,8 @@
   function shortDate(s){ var p = String(s).split("-"); return p.length === 3 ? p[2] + "/" + p[1] : s; }
 
   function drawCharts(){
-    if (!state.detail || state.tab !== "overview") return;
-    CHARTS.forEach(function(c){ var host = $(c.id); if (host) drawChart(host, c, state.detail.daily || []); });
+    if (!state.features || state.tab !== "overview") return;
+    CHARTS.forEach(function(c){ var host = $(c.id); if (host) drawChart(host, c, state.features.daily || []); });
   }
 
   function drawChart(host, cfg, pts){
@@ -553,193 +620,6 @@
   }
   var rz = null;
   window.addEventListener("resize", function(){ clearTimeout(rz); rz = setTimeout(drawCharts, 150); });
-
-  // ── users ────────────────────────────────────────────────────────────
-  var U_FILTERS = {
-    all: function(){ return true; },
-    no_space: function(u){ return u.couple_spaces === 0; },
-    pending: function(u){ return u.couple_spaces > 0 && u.paired_spaces === 0; },
-    paired_silent: function(u){ return u.paired_spaces > 0 && u.couple_expenses === 0; },
-    writer: function(u){ return u.expenses_window > 0; },
-    quiet: function(u){ return days(u.last_seen_at) > 7; },
-    premium: function(u){ return u.tier === "premium"; }
-  };
-  function renderUsers(){
-    if (!state.detail) return;
-    var all = state.detail.users || [], q = $("u-q").value.trim().toLowerCase(), f = U_FILTERS[$("u-f").value] || U_FILTERS.all;
-    var rows = all.filter(function(u){
-      return f(u) && (!q || (u.email || "").toLowerCase().indexOf(q) >= 0 || (u.display_name || "").toLowerCase().indexOf(q) >= 0);
-    });
-    rows = sortRows(rows, state.uSort);
-    $("u-count").textContent = fmtInt(rows.length) + " / " + fmtInt(all.length) + " người";
-    var s = state.uSort, w = state.detail.window_days;
-    var head = '<thead><tr>' + th("Email · tên") + th("Space (ghép/chung)", "paired_spaces", s, "num") +
-      th("Khoản chung", "couple_expenses", s, "num") + th("Sổ riêng", "personal_expenses", s, "num") +
-      th(w + " ngày", "expenses_window", s, "num") + th("Khoản gần nhất", "last_expense_at", s) +
-      th("Lần thấy gần nhất", "last_seen_at", s) + th("Đăng ký", "created_at", s) +
-      th("Đăng nhập") + th("Thiết bị") + th("Gói") + '</tr></thead>';
-    var body = rows.map(function(u){
-      return '<tr>' +
-        '<td><button type="button" class="link" data-user="' + esc(u.id) + '">' + esc(u.email || "(không email)") + '</button><div class="dim">' + esc(u.display_name) + ' · ' + esc(u.locale) + '</div></td>' +
-        '<td class="num">' + u.paired_spaces + ' / ' + u.couple_spaces + '</td>' +
-        '<td class="num">' + fmtInt(u.couple_expenses) + '</td>' +
-        '<td class="num">' + fmtInt(u.personal_expenses) + '</td>' +
-        '<td class="num">' + fmtInt(u.expenses_window) + '</td>' +
-        '<td>' + (u.last_expense_at ? ago(u.last_expense_at) : '<span class="dim">—</span>') + '</td>' +
-        '<td>' + (u.last_seen_at ? dt(u.last_seen_at) + '<div class="dim">' + ago(u.last_seen_at) + '</div>' : '<span class="dim">—</span>') + '</td>' +
-        '<td>' + dt(u.created_at) + '<div class="dim">' + ago(u.created_at) + '</div></td>' +
-        '<td>' + (u.providers.length ? esc(u.providers.join(", ")) : '<span class="dim">—</span>') + '</td>' +
-        '<td>' + (u.platforms.length ? esc(u.platforms.join(", ")) : '<span class="dim">chưa bật push</span>') + '</td>' +
-        '<td>' + (u.tier === "premium" ? '<span class="badge on">premium</span>' : '<span class="badge">free</span>') + '</td>' +
-      '</tr>';
-    }).join("");
-    $("u-table").innerHTML = head + '<tbody>' + (body || '<tr><td colspan="11" class="empty">Không có ai khớp.</td></tr>') + '</tbody>';
-  }
-
-  // ── spaces ───────────────────────────────────────────────────────────
-  function spaceState(s){ return s.status === "archived" ? "archived" : s.member_b_name != null ? "paired" : "pending"; }
-  var S_FILTERS = {
-    all: function(){ return true; },
-    paired: function(s){ return spaceState(s) === "paired"; },
-    pending: function(s){ return spaceState(s) === "pending"; },
-    archived: function(s){ return spaceState(s) === "archived"; },
-    both: function(s){ return s.a_wrote > 0 && s.b_wrote > 0; },
-    one: function(s){ return (s.a_wrote > 0) !== (s.b_wrote > 0); },
-    none: function(s){ return s.member_b_name != null && s.a_wrote === 0 && s.b_wrote === 0; }
-  };
-  var S_LABEL = { paired: '<span class="badge on">đã ghép</span>', pending: '<span class="badge warn">đang chờ</span>', archived: '<span class="badge">đã đóng</span>' };
-  function renderSpaces(){
-    if (!state.detail) return;
-    var all = state.detail.spaces || [], q = $("s-q").value.trim().toLowerCase(), f = S_FILTERS[$("s-f").value] || S_FILTERS.all;
-    var rows = all.filter(function(s){
-      if (!f(s)) return false;
-      if (!q) return true;
-      return [s.name, s.member_a_email, s.member_a_name, s.member_b_email, s.member_b_name].some(function(v){ return (v || "").toLowerCase().indexOf(q) >= 0; });
-    });
-    rows = sortRows(rows, state.sSort);
-    $("s-count").textContent = fmtInt(rows.length) + " / " + fmtInt(all.length) + " space";
-    var s = state.sSort;
-    var head = '<thead><tr>' + th("Space") + th("Trạng thái") + th("Khoản chi", "expenses", s, "num") +
-      th("A ghi / B ghi / tự động", "", null, "num") + th("Thanh toán", "settlements", s, "num") + th("Khoản gần nhất", "last_expense_at", s) +
-      th("Người tạo (A)") + th("Người vào (B)") + th("Tạo", "created_at", s) + th("Ghép", "paired_at", s) + '</tr></thead>';
-    var body = rows.map(function(sp){
-      var st = spaceState(sp);
-      return '<tr>' +
-        '<td><button type="button" class="link" data-space="' + esc(sp.id) + '">' + esc(sp.name) + '</button><div class="dim">' + esc(sp.currency) + '</div></td>' +
-        '<td>' + S_LABEL[st] + (sp.archived_at ? '<div class="dim">' + dOnly(sp.archived_at) + '</div>' : '') + '</td>' +
-        '<td class="num">' + fmtInt(sp.expenses) + '</td>' +
-        '<td class="num">' + sp.a_wrote + ' / ' + sp.b_wrote + ' / ' + sp.auto + '</td>' +
-        '<td class="num">' + fmtInt(sp.settlements) + '</td>' +
-        '<td>' + (sp.last_expense_at ? ago(sp.last_expense_at) : '<span class="dim">—</span>') + '</td>' +
-        '<td>' + who(sp.member_a_email, sp.member_a_name) + '</td>' +
-        '<td>' + (sp.member_b_name != null ? who(sp.member_b_email, sp.member_b_name) : '<span class="dim">chưa có</span>') + '</td>' +
-        '<td>' + dt(sp.created_at) + '</td>' +
-        '<td>' + (sp.paired_at ? dt(sp.paired_at) : '<span class="dim">—</span>') + '</td>' +
-      '</tr>';
-    }).join("");
-    $("s-table").innerHTML = head + '<tbody>' + (body || '<tr><td colspan="10" class="empty">Không có space nào khớp.</td></tr>') + '</tbody>';
-  }
-
-  // sort by header click
-  function bindSort(tableId, key, render){
-    $(tableId).addEventListener("click", function(e){
-      var h = e.target.closest("th[data-sort]"); if (!h) return;
-      var k = h.getAttribute("data-sort"), s = state[key];
-      if (s.key === k) s.dir = -s.dir; else { s.key = k; s.dir = -1; }
-      render();
-    });
-  }
-  bindSort("u-table", "uSort", renderUsers);
-  bindSort("s-table", "sSort", renderSpaces);
-
-  // ── events ───────────────────────────────────────────────────────────
-  var GROUP = {
-    expense: ["expense"],
-    settlement: ["settlement_recorded", "settlement_undone"],
-    income: ["income", "income_rule"],
-    recurring: ["recurring_rule"],
-    lifecycle: ["signup", "space_created", "space_joined", "space_archived"]
-  };
-  var KNOWN = [].concat(GROUP.expense, GROUP.settlement, GROUP.income, GROUP.recurring, GROUP.lifecycle);
-  var ACTION = { created: "ghi mới", updated: "sửa", deleted: "xoá", stopped: "dừng", needs_attention: "cần xử lý", period_skipped: "bỏ qua kỳ" };
-  var TYPE = {
-    expense: "Khoản chi", settlement_recorded: "Thanh toán", settlement_undone: "Hoàn tác thanh toán",
-    income: "Thu nhập", income_rule: "Thu định kỳ", recurring_rule: "Chi định kỳ",
-    agreement_changed: "Thoả thuận", agreement_default_ratio_changed: "Thoả thuận", agreement_category_ratio_changed: "Thoả thuận",
-    agreement_proposal_era_resnapshotted: "Chia lại khoản cũ", ratio_changed: "Tỷ lệ (cũ)",
-    personal_transfer: "Chuyển vào sổ riêng", fund_negative: "Quỹ âm", fund_deleted: "Xoá quỹ",
-    signup: "Đăng ký", space_created: "Tạo space", space_joined: "Vào space", space_archived: "Đóng space"
-  };
-  function evLabel(ev){
-    var t = TYPE[ev.type] || ev.type;
-    if (ev.type === "signup") return t + (ev.action ? " · " + ev.action : "");
-    if (ev.type === "space_archived") return t + (ev.action ? " · " + ev.action : "");
-    return t + (ev.action ? " · " + (ACTION[ev.action] || ev.action) : "");
-  }
-  function evMatches(ev, group, q){
-    if (state.evUser && ev.user_id !== state.evUser) return false;
-    if (state.evSpace && ev.space_id !== state.evSpace) return false;
-    if (group !== "all") {
-      if (group === "other") { if (KNOWN.indexOf(ev.type) >= 0) return false; }
-      else if ((GROUP[group] || []).indexOf(ev.type) < 0) return false;
-    }
-    if (!q) return true;
-    return [ev.email, ev.display_name, ev.space_name, ev.note, ev.category, ev.type].some(function(v){ return (v || "").toLowerCase().indexOf(q) >= 0; });
-  }
-  function lookupUser(id){ var u = (state.detail.users || []).filter(function(x){ return x.id === id; })[0]; return u ? (u.email || u.display_name) : id; }
-  function lookupSpace(id){ var s = (state.detail.spaces || []).filter(function(x){ return x.id === id; })[0]; return s ? s.name : id; }
-
-  function renderEvents(){
-    if (!state.detail) return;
-    var all = state.detail.timeline || [], q = $("e-q").value.trim().toLowerCase(), g = $("e-f").value;
-    var rows = all.filter(function(ev){ return evMatches(ev, g, q); });
-
-    var chips = "";
-    if (state.evUser) chips += '<span class="chip">người: ' + esc(lookupUser(state.evUser)) + '<button type="button" data-clear="user" aria-label="Bỏ lọc người">×</button></span> ';
-    if (state.evSpace) chips += '<span class="chip">space: ' + esc(lookupSpace(state.evSpace)) + '<button type="button" data-clear="space" aria-label="Bỏ lọc space">×</button></span>';
-    $("e-chips").innerHTML = chips;
-    $("e-count").textContent = fmtInt(rows.length) + " / " + fmtInt(all.length) + " sự kiện" + (state.detail.timeline_truncated ? " (mới nhất)" : "");
-
-    if (!rows.length) { $("e-list").innerHTML = '<div class="card empty">Không có sự kiện nào khớp trong ' + state.detail.window_days + ' ngày.</div>'; return; }
-    var html = "", lastDay = "";
-    rows.forEach(function(ev){
-      var d = new Date(ev.at), day = d.toLocaleDateString("vi-VN", { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
-      if (day !== lastDay) { html += '<div class="day">' + esc(day) + '</div>'; lastDay = day; }
-      var actor = ev.user_id
-        ? '<button type="button" class="link" data-user="' + esc(ev.user_id) + '">' + esc(ev.email || ev.display_name || "(không email)") + '</button>'
-        : '<span class="dim">' + (ev.type === "expense" || ev.type === "income" ? "tự động (định kỳ)" : ev.type === "space_joined" ? "người vào (không rõ)" : "hệ thống") + '</span>';
-      var space = ev.space_id
-        ? ' trong <button type="button" class="link" data-space="' + esc(ev.space_id) + '">' + esc(ev.space_name) + '</button>' +
-          (ev.space_kind === "personal" ? ' <span class="badge">sổ riêng</span>' : '')
-        : '';
-      var amt = ev.amount != null ? '<span class="amt">' + esc(money(ev.amount, ev.currency)) + '</span>' : '';
-      var cat = ev.category ? '<span class="dim">' + esc(ev.category) + '</span>' : '';
-      var note = ev.note ? ' · <span class="note">“' + esc(ev.note) + '”</span>' : '';
-      var badgeCls = ev.action === "deleted" || ev.type === "settlement_undone" ? "badge warn" : ev.type === "signup" || ev.type === "space_joined" ? "badge on" : "badge";
-      html += '<div class="ev"><div class="tm">' + d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) + '</div><div>' +
-        '<div class="l1"><span class="' + badgeCls + '">' + esc(evLabel(ev)) + '</span>' + amt + cat + '</div>' +
-        '<div class="l2">' + actor + space + note + '</div></div></div>';
-    });
-    if (state.detail.timeline_truncated) html += '<div class="dim" style="padding:8px 4px">Chỉ hiện ' + fmtInt(all.length) + ' sự kiện mới nhất trong khoảng — chọn khoảng ngắn hơn để xem đủ.</div>';
-    $("e-list").innerHTML = html;
-  }
-
-  ["u-q","u-f"].forEach(function(id){ $(id).addEventListener("input", renderUsers); });
-  ["s-q","s-f"].forEach(function(id){ $(id).addEventListener("input", renderSpaces); });
-  ["e-q","e-f"].forEach(function(id){ $(id).addEventListener("input", renderEvents); });
-  $("e-chips").addEventListener("click", function(e){
-    var b = e.target.closest("button[data-clear]"); if (!b) return;
-    if (b.getAttribute("data-clear") === "user") state.evUser = null; else state.evSpace = null;
-    renderEvents();
-  });
-  // a click on a person or a space anywhere opens their chain of events
-  document.addEventListener("click", function(e){
-    var b = e.target.closest("button[data-user],button[data-space]"); if (!b) return;
-    if (b.hasAttribute("data-user")) { state.evUser = b.getAttribute("data-user"); state.evSpace = null; }
-    else { state.evSpace = b.getAttribute("data-space"); state.evUser = null; }
-    $("e-f").value = "all"; $("e-q").value = "";
-    showTab("events"); renderEvents(); window.scrollTo({ top: $("tabs").offsetTop - 8, behavior: "smooth" });
-  });
 
   // ── feedback (Settings › "Góp ý & báo lỗi", migration 000088) ───────
   // The "Đã xử lý" tick (migration 000094): the list is read by status on
@@ -882,16 +762,8 @@
   function render(){
     $("tabs").hidden = false;
     renderCounts(state.stats);
-    var d = state.detail;
-    $("n-users").textContent = d ? fmtInt((d.users || []).length) : "";
-    $("n-spaces").textContent = d ? fmtInt((d.spaces || []).length) : "";
-    $("n-events").textContent = d ? fmtInt((d.timeline || []).length) : "";
-    ["users","spaces","events"].forEach(function(t){
-      var b = $("tabs").querySelector('[data-tab="' + t + '"]'); b.hidden = !d;
-    });
-    if (!d && state.tab !== "overview" && state.tab !== "feedback") state.tab = "overview";
     feedbackBadge();
-    renderDetailOverview(); renderUsers(); renderSpaces(); renderEvents(); renderFeedback();
+    renderFeatures(); renderOverviewDetail(); renderFeedback();
     showTab(state.tab);
     $("foot").textContent = "Hoạt động gần nhất: " + fmtTime(state.stats.last_activity_at) + " · Đọc lúc: " + fmtTime(state.stats.generated_at);
   }
@@ -928,29 +800,29 @@
     $("go").disabled = true; say("Đang đọc… (instance Render đang ngủ có thể mất 30–50 giây)", "ok");
 
     var ctl = new AbortController(); var t = setTimeout(function(){ ctl.abort(); }, 70000);
-    var detailURL = base + "/v1/internal/stats/detail?days=" + encodeURIComponent($("days").value) + "&limit=1000";
+    var featuresURL = base + "/v1/internal/stats/features?days=" + encodeURIComponent($("days").value);
     var seq = ++fbSeq;
     Promise.all([
       getJSON(base + "/v1/internal/stats", secret, ctl.signal),
-      // the counts still render when the detail route is missing (older backend)
-      getJSON(detailURL, secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; }),
+      // the counts still render when the features route is missing (older backend)
+      getJSON(featuresURL, secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; }),
       // and when the feedback route is (a backend before migration 000088)
       getJSON(feedbackURL(""), secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; })
     ])
       .then(function(r){
         clearTimeout(t);
         state.stats = r[0];
-        if (r[1].ok) { state.detail = r[1].ok; state.detailError = null; }
+        if (r[1].ok) { state.features = r[1].ok; state.featuresError = null; }
         else {
-          state.detail = null;
+          state.features = null;
           var e = r[1].err;
           // /stats just passed CORS from this same origin, so a network-level
           // failure here means the preflight hit a route the server does not
           // have (404 without CORS headers): the backend is older than the page.
           var missing = e && (e.status === 404 || /Failed to fetch|NetworkError|Load failed/.test(String(e.message)));
-          state.detailError = missing
-            ? "Server chưa có /v1/internal/stats/detail — bản backend trên Render cũ hơn trang này. Deploy commit mới nhất (Render → Manual Deploy → Deploy latest commit nếu auto-deploy đang tắt), đợi build xong rồi bấm Đọc lại."
-            : "Không đọc được phần chi tiết: " + String((e && e.message) || e);
+          state.featuresError = missing
+            ? "Server chưa có /v1/internal/stats/features — bản backend trên Render cũ hơn trang này. Deploy commit mới nhất (Render → Manual Deploy → Deploy latest commit nếu auto-deploy đang tắt), đợi build xong rồi bấm Đọc lại."
+            : "Không đọc được số liệu tính năng: " + String((e && e.message) || e);
         }
         // A status picked while this read ran started its own, newer read:
         // what that one brings is kept.
