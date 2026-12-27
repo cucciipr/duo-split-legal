@@ -14,20 +14,25 @@
   Các endpoint trang đọc, cùng một secret:
     GET /v1/internal/stats            số đếm, không PII
     GET /v1/internal/stats/features   mức dùng từng tính năng, phễu, chuỗi
-                                      theo ngày — chỉ số đếm, không PII
+                                      theo ngày (theo giờ với hôm nay / hôm
+                                      qua: ?from=&to= theo giờ máy) — chỉ số
+                                      đếm, không PII
+    GET /v1/internal/stats/events     sự kiện 24 giờ qua: loại + giờ, ai làm
+                                      (tên + email đã đăng ký — CÓ PII), space
+                                      là số thứ tự — không số tiền, ghi chú hay id
     GET /v1/internal/stats/feedback   phản hồi gửi từ app (CÓ PII), ?status=open|handled
     PUT /v1/internal/stats/feedback/:id/handled   tick "Đã xử lý" — chỗ GHI duy nhất
-  Chỉ số liệu tổng hợp: không có danh sách người dùng, space hay chuỗi sự
-  kiện (route /v1/internal/stats/detail đã bị xoá khỏi backend). Tab Phản hồi
-  là chỗ duy nhất có email người gửi, nên vẫn đừng tick "nhớ secret" trên máy
-  dùng chung.
+  Không có danh sách người dùng hay space; sự kiện nói "có phát sinh thu/chi"
+  và ai làm (tên, email — bro 27/12/2026), không nói bao nhiêu (route
+  /v1/internal/stats/detail đã bị xoá khỏi backend). Tab Sự kiện và tab Phản
+  hồi có email, nên đừng tick "nhớ secret" trên máy dùng chung.
 
   Origin của trang phải đúng bằng STATS_CORS_ORIGIN trên Render
   (https://<owner>.github.io) — khác một ký tự là trình duyệt chặn (lỗi
   hiện là "network error", không phải 403, vì server cố ý không trả header
   CORS cho origin lạ).
 
-  Mọi chuỗi đến từ server (nội dung phản hồi, email người gửi, khoá tính
+  Mọi chuỗi đến từ server (nội dung phản hồi, tên và email, khoá tính
   năng) đều đi qua esc() trước khi vào innerHTML — trang giữ secret, một
   phản hồi chứa <script> không được phép chạy ở đây.
 -->
@@ -160,12 +165,23 @@
   .fb.done .done-box{color:var(--ok)}
   .fb.done .msgtext,.fb.done .meta,.fb.done .photos{opacity:.6}
   .tabs .n.hot{color:#fff;background:var(--coral);border-radius:999px;padding:0 7px;font-size:12px;font-weight:600}
+
+  /* events (24 h): what happened, never how much or by whom */
+  .day{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;padding:14px 4px 6px}
+  .ev{display:grid;grid-template-columns:48px 1fr;gap:10px;padding:10px 12px;background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:6px;font-size:13px}
+  .ev .tm{color:var(--muted);font-variant-numeric:tabular-nums;padding-top:1px}
+  .ev .l2{color:var(--body);margin-top:3px}
+  .ev .mail{overflow-wrap:anywhere}
+  .link{background:none;border:0;padding:0;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-align:left;text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:3px;align-self:auto}
+  .link:hover{text-decoration-color:var(--coral)}
+  .chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;background:var(--coral-soft);color:var(--ink);border-radius:999px;padding:4px 6px 4px 10px}
+  .chip button{background:none;color:var(--body);padding:0 6px;font-size:15px;line-height:1;align-self:auto}
 </style>
 </head>
 <body>
 <main>
   <h1>DuoSplit — số liệu</h1>
-  <p class="sub">Người dùng đang dùng tính năng nào, bao nhiêu — từ <code>/v1/internal/stats/features</code> và <code>/v1/internal/stats</code>. Chỉ có số đếm, không có email, tên hay ghi chú; tab Phản hồi là chỗ duy nhất có email người gửi.</p>
+  <p class="sub">Người dùng đang dùng tính năng nào, bao nhiêu — không có số tiền hay ghi chú. Sự kiện 24 giờ ghi “có phát sinh thu/chi” và ai làm (tên, email). Tab Phản hồi có email người gửi.</p>
 
   <form id="f" autocomplete="off">
     <div>
@@ -180,6 +196,8 @@
     <div class="row">
       <label>Khoảng
         <select id="days">
+          <option value="today">Hôm nay</option>
+          <option value="yesterday">Hôm qua</option>
           <option value="7">7 ngày</option>
           <option value="30">30 ngày</option>
           <option value="90">90 ngày</option>
@@ -196,6 +214,7 @@
   <nav class="tabs" id="tabs" role="tablist" hidden>
     <button type="button" role="tab" data-tab="features">Tính năng <span class="n" id="n-features"></span></button>
     <button type="button" role="tab" data-tab="overview">Tổng quan</button>
+    <button type="button" role="tab" data-tab="events">Sự kiện 24 giờ <span class="n" id="n-events"></span></button>
     <button type="button" role="tab" data-tab="feedback">Phản hồi <span class="n" id="n-feedback"></span></button>
   </nav>
 
@@ -212,8 +231,26 @@
   </section>
 
   <section id="tab-overview" hidden>
+    <div id="range-counts"></div>
     <div id="counts"></div>
     <div id="feat-overview"></div>
+  </section>
+
+  <section id="tab-events" hidden>
+    <p class="explain" id="e-sum" style="margin-top:0"></p>
+    <div class="toolbar">
+      <select id="e-f" aria-label="Loại sự kiện">
+        <option value="all">Mọi loại</option>
+        <option value="money">Thu / chi</option>
+        <option value="settle">Thanh toán</option>
+        <option value="recurring">Định kỳ</option>
+        <option value="lifecycle">Đăng ký &amp; space</option>
+        <option value="other">Khác (thoả thuận, quỹ…)</option>
+      </select>
+      <span id="e-chips"></span>
+      <span class="count" id="e-count"></span>
+    </div>
+    <div id="e-list"></div>
   </section>
 
   <section id="tab-feedback" hidden>
@@ -250,10 +287,15 @@
     del: function(k){ try { localStorage.removeItem(k); } catch(e){} }
   };
 
-  var TABS = ["features", "overview", "feedback"];
+  var TABS = ["features", "overview", "events", "feedback"];
   var state = {
     // GET /v1/internal/stats/features: counts only (no id, name, email).
     stats: null, features: null, featuresError: null,
+    // the range the features were read for ("today", "yesterday", "30"…)
+    range: null,
+    // GET /v1/internal/stats/events: the last 24 hours, people and couple
+    // spaces as numbers within one answer. evActor / evSpace: a filter.
+    events: null, eventsError: null, evActor: null, evSpace: null,
     // a tab saved by an older page (users, spaces, events) is gone
     tab: TABS.indexOf(store.get("stats.tab")) >= 0 ? store.get("stats.tab") : "features",
     // GET /v1/internal/stats/feedback: newest first, a page at a time, of
@@ -272,6 +314,7 @@
   if (store.get("stats.secret")) { $("secret").value = store.get("stats.secret"); $("remember").checked = true; }
   $("auto").checked = store.get("stats.auto") === "1";
   $("days").value = store.get("stats.days") || "30";
+  if ($("days").selectedIndex < 0) $("days").value = "30";
   $("f-s").value = store.get("stats.fbStatus") != null ? store.get("stats.fbStatus") : "open";
   if ($("f-s").selectedIndex < 0) $("f-s").value = "open";
   $("ft-sort").value = store.get("stats.ftSort") === "group" ? "group" : "rank";
@@ -324,6 +367,39 @@
   function bar(part, whole){
     var p = whole > 0 ? Math.min(100, part / whole * 100) : 0;
     return '<div class="fbar"><span style="width:' + (part > 0 ? Math.max(1, p) : 0) + '%"></span></div>';
+  }
+
+  // ── the range ────────────────────────────────────────────────────────
+  // "today" / "yesterday" are the reader's own calendar day, local midnight
+  // to midnight, sent as ?from=&to= (the server counts them hour by hour);
+  // the rest is ?days=N, the trailing N UTC days.
+  function rangeQuery(v){
+    if (v === "today" || v === "yesterday") {
+      var from = new Date(); from.setHours(0, 0, 0, 0);
+      if (v === "yesterday") from.setDate(from.getDate() - 1);
+      var to = new Date(from); to.setDate(to.getDate() + 1);
+      var iso = function(d){ return d.toISOString().replace(/\.\d{3}Z$/, "Z"); };
+      return "from=" + encodeURIComponent(iso(from)) + "&to=" + encodeURIComponent(iso(to));
+    }
+    return "days=" + encodeURIComponent(v);
+  }
+  // "hôm nay" / "30 ngày" — and, in a sentence, "hôm nay" / "trong 30 ngày"
+  function rangeText(){ var v = state.range; return v === "today" ? "hôm nay" : v === "yesterday" ? "hôm qua" : (v || "30") + " ngày"; }
+  function rangeIn(){ var v = state.range; return v === "today" || v === "yesterday" ? rangeText() : "trong " + rangeText(); }
+  function hourly(){ return state.features && state.features.granularity === "hour"; }
+  // a point of the series: "2026-12-25" (a UTC day) or "2026-12-25T01:00:00Z"
+  // (an hour, shown in the reader's time)
+  function pad2(n){ return (n < 10 ? "0" : "") + n; }
+  function pointLabel(s){
+    if (String(s).length > 10) { var d = new Date(s); return isNaN(d) ? s : pad2(d.getHours()) + "h"; }
+    return shortDate(s);
+  }
+  function pointTitle(s){
+    if (String(s).length > 10) {
+      var d = new Date(s); if (isNaN(d)) return s;
+      return pad2(d.getHours()) + ":00–" + pad2((d.getHours() + 1) % 24) + ":00 · " + pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1);
+    }
+    return s;
   }
 
   // ── tabs ─────────────────────────────────────────────────────────────
@@ -416,13 +492,13 @@
 
     var top = list.slice().sort(byUse)[0];
     $("ft-head").innerHTML = '<div class="grid">' +
-      card("Người hoạt động · " + F.window_days + " ngày", active, false, "có ghi, mở app hoặc dùng widget") +
+      card("Người hoạt động · " + rangeText(), active, false, "có ghi, mở app hoặc dùng widget") +
       card("Ghi khoản chi trong khoảng", fn.wrote_in_window, false, fmtPct(fn.wrote_in_window, active) + " người hoạt động") +
-      card("Tính năng có người dùng", used + " / " + list.length, false, "trong " + F.window_days + " ngày") +
+      card("Tính năng có người dùng", used + " / " + list.length, false, rangeIn()) +
       (top && top.users ? card("Dùng nhiều nhất", top.users, false, esc(featureMeta(top.key).t)) : "") +
     '</div>';
-    $("ft-explain").innerHTML = "Thanh = tỷ lệ trên <b>" + fmtInt(active) + "</b> người hoạt động trong " + F.window_days +
-      " ngày. “Lần” là số lần dùng trong khoảng; “từng dùng” là số người đã dùng từ trước tới nay. Không tính tài khoản test.";
+    $("ft-explain").innerHTML = "Thanh = tỷ lệ trên <b>" + fmtInt(active) + "</b> người hoạt động " + rangeIn() +
+      ". “Lần” là số lần dùng trong khoảng; “từng dùng” là số người đã dùng từ trước tới nay. Không tính tài khoản test.";
 
     var html = "";
     if ($("ft-sort").value === "group") {
@@ -446,7 +522,7 @@
     if (!u) return;
     var F = state.features, r = function(k, v){ return '<div class="r"><span>' + k + '</span><span>' + v + '</span></div>'; };
     tip.innerHTML = '<b>' + esc(featureMeta(u.key).t) + '</b>' +
-      r("Người dùng · " + F.window_days + " ngày", fmtInt(u.users)) +
+      r("Người dùng · " + rangeText(), fmtInt(u.users)) +
       r("trên người hoạt động", fmtPct(u.users, F.active_users)) +
       r("Số lần", u.uses != null ? fmtInt(u.uses) : "không đếm") +
       r("Từng dùng", fmtInt(u.users_ever));
@@ -473,6 +549,7 @@
   function renderOverviewDetail(){
     var host = $("feat-overview");
     if (!state.features) {
+      $("range-counts").innerHTML = "";
       host.innerHTML = state.featuresError ? '<h2>Phễu &amp; xu hướng</h2><div class="card dim">' + esc(state.featuresError) + '</div>' : "";
       return;
     }
@@ -482,7 +559,7 @@
       ["Có space chung đang mở", fn.with_couple_space],
       ["Đã ghép đôi", fn.paired],
       ["Tự ghi ≥ 1 khoản chung", fn.wrote_couple_expense],
-      ["Ghi khoản chi trong " + F.window_days + " ngày", fn.wrote_in_window]
+      ["Ghi khoản chi " + rangeIn(), fn.wrote_in_window]
     ];
     var funnel = '<div class="funnel">' + steps.map(function(s){
       return '<div class="fstep"><span>' + s[0] + '</span>' + bar(s[1] || 0, accounts) +
@@ -490,14 +567,24 @@
     }).join("") + '</div>';
 
     var rows = (F.daily || []).slice().reverse().map(function(p){
-      return '<tr><td>' + esc(p.date) + '</td><td class="num">' + fmtInt(p.signups) + '</td><td class="num">' + fmtInt(p.active_users) + '</td><td class="num">' +
+      return '<tr><td>' + esc(pointTitle(p.date)) + '</td><td class="num">' + fmtInt(p.signups) + '</td><td class="num">' + fmtInt(p.active_users) + '</td><td class="num">' +
              fmtInt(p.couple_expenses) + '</td><td class="num">' + fmtInt(p.personal_expenses) + '</td><td class="num">' + fmtInt(p.settlements) + '</td></tr>';
     }).join("");
 
     var premium = typeof aud.premium === "number" ? aud.premium : 0;
+    // the range, from the series: its buckets cover exactly [from, to)
+    var sum = function(k){ return (F.daily || []).reduce(function(a, p){ return a + (p[k] || 0); }, 0); };
+    $("range-counts").innerHTML = section("Trong khoảng · " + rangeText(), [
+      card("người hoạt động", F.active_users, false, "có ghi, mở app hoặc dùng widget"),
+      card("đăng ký mới", sum("signups")),
+      card("khoản chi chung", sum("couple_expenses"), false, "gồm khoản tự tạo"),
+      card("khoản chi sổ riêng", sum("personal_expenses")),
+      card("thanh toán", sum("settlements"))
+    ]);
     host.innerHTML =
       '<h2>Phễu người dùng</h2><div class="card">' + funnel + '</div>' +
-      '<h2>Xu hướng ' + F.window_days + ' ngày (ngày theo UTC)</h2>' +
+      (hourly() ? '<h2>Theo giờ · ' + rangeText() + ' (giờ trên máy này)</h2>'
+                : '<h2>Xu hướng ' + rangeText() + ' (ngày theo UTC)</h2>') +
       '<div class="charts">' +
         '<div class="card chart" id="c-exp"></div>' +
         '<div class="card chart" id="c-active"></div>' +
@@ -505,7 +592,7 @@
         '<div class="card chart" id="c-settle"></div>' +
       '</div>' +
       '<details class="days"><summary>Xem dạng bảng</summary><div class="tablewrap"><table>' +
-        '<thead><tr><th>Ngày</th><th class="num">Đăng ký</th><th class="num">Hoạt động</th><th class="num">Chi chung</th><th class="num">Chi riêng</th><th class="num">Thanh toán</th></tr></thead>' +
+        '<thead><tr><th>' + (hourly() ? 'Giờ' : 'Ngày') + '</th><th class="num">Đăng ký</th><th class="num">Hoạt động</th><th class="num">Chi chung</th><th class="num">Chi riêng</th><th class="num">Thanh toán</th></tr></thead>' +
         '<tbody>' + rows + '</tbody></table></div></details>' +
       '<h2>Người dùng theo nhóm · trên ' + fmtInt(accounts) + ' tài khoản</h2>' +
       '<div class="charts">' +
@@ -518,7 +605,7 @@
   }
 
   var CHARTS = [
-    { id: "c-exp", title: "Khoản chi mỗi ngày", sub: "chung và sổ riêng, gồm khoản tự tạo",
+    { id: "c-exp", title: "Khoản chi", sub: "chung và sổ riêng, gồm khoản tự tạo",
       series: [{ key: "couple_expenses", label: "Chung", color: "var(--s1)" }, { key: "personal_expenses", label: "Sổ riêng", color: "var(--s2)" }] },
     { id: "c-active", title: "Người dùng hoạt động", sub: "ước lượng: có ghi gì đó hoặc mở app (refresh token)", peak: true,
       series: [{ key: "active_users", label: "Người", color: "var(--s1)" }] },
@@ -552,7 +639,7 @@
     }).join("") + '</div>' : '';
     var perDay = pts.map(function(p){ return cfg.series.reduce(function(a, s){ return a + (p[s.key] || 0); }, 0); });
     // distinct people per day do not add up across days: show the peak instead
-    var agg = cfg.peak ? "cao nhất " + fmtInt(Math.max.apply(null, perDay.concat([0]))) + "/ngày"
+    var agg = cfg.peak ? "cao nhất " + fmtInt(Math.max.apply(null, perDay.concat([0]))) + (hourly() ? "/giờ" : "/ngày")
                        : "tổng " + fmtInt(perDay.reduce(function(a, b){ return a + b; }, 0));
     host.innerHTML = '<div class="t">' + cfg.title + ' <span class="dim">· ' + agg + '</span></div><div class="s">' + cfg.sub + '</div>' + legend + '<div class="plot"></div>';
     var plot = host.querySelector(".plot");
@@ -589,7 +676,7 @@
     [0, Math.floor((n - 1) / 2), n - 1].filter(function(v, i, a){ return a.indexOf(v) === i; }).forEach(function(i, k, arr){
       var x = L + i * step + step / 2, anchor = k === 0 && arr.length > 1 ? "start" : k === arr.length - 1 && arr.length > 1 ? "end" : "middle";
       if (anchor === "start") x = L + i * step; if (anchor === "end") x = L + (i + 1) * step;
-      svg += '<text x="' + x + '" y="' + (H - 4) + '" text-anchor="' + anchor + '">' + esc(shortDate(pts[i].date)) + '</text>';
+      svg += '<text x="' + x + '" y="' + (H - 4) + '" text-anchor="' + anchor + '">' + esc(pointLabel(pts[i].date)) + '</text>';
     });
     svg += '<rect class="hit" x="' + L + '" y="0" width="' + pw + '" height="' + (T + ph) + '" fill="transparent"/></svg>';
     plot.innerHTML = svg;
@@ -604,7 +691,7 @@
       var rows = cfg.series.map(function(s){ var v = p[s.key] || 0; sum += v;
         return '<div class="r"><span><i style="background:' + s.color + '"></i>' + s.label + '</span><span>' + fmtInt(v) + '</span></div>'; }).join("");
       if (cfg.series.length > 1) rows += '<div class="r" style="border-top:1px solid var(--border);margin-top:4px;padding-top:4px"><span>Tổng</span><span>' + fmtInt(sum) + '</span></div>';
-      tip.innerHTML = '<b>' + esc(p.date) + '</b>' + rows;
+      tip.innerHTML = '<b>' + esc(pointTitle(p.date)) + '</b>' + rows;
       tip.style.display = "block";
       var tx = pt.clientX + 14, ty = pt.clientY + 14, tw = tip.offsetWidth, tht = tip.offsetHeight;
       if (tx + tw > window.innerWidth - 8) tx = pt.clientX - tw - 14;
@@ -620,6 +707,131 @@
   }
   var rz = null;
   window.addEventListener("resize", function(){ clearTimeout(rz); rz = setTimeout(drawCharts, 150); });
+
+  // ── events: the last 24 hours ────────────────────────────────────────
+  // THAT something happened and who did it, never how much: the server
+  // numbers people and spaces within one answer (1 = the most recent to
+  // appear; they change from one read to the next) and gives each person's
+  // name and email as they signed up (`persons`, bro 27/12/2026: "show email
+  // kèm tên đã đăng ký"). "Space 2" stays a number.
+  var EV_GROUP = {
+    money: ["expense", "income"],
+    settle: ["settlement_recorded", "settlement_undone"],
+    recurring: ["recurring_rule", "income_rule"],
+    lifecycle: ["signup", "space_created", "space_joined", "space_archived"]
+  };
+  var EV_KNOWN = [].concat(EV_GROUP.money, EV_GROUP.settle, EV_GROUP.recurring, EV_GROUP.lifecycle);
+  var RULE_ACT = { created: "Tạo", updated: "Sửa", deleted: "Xoá", stopped: "Dừng" };
+  var ARCHIVE = { user_disconnected: "một người rời đi", partner_account_deleted: "người kia xoá tài khoản",
+                  pending_space_replaced: "thay bằng space khác", transferred_to_personal: "chuyển về sổ riêng",
+                  pending_cancelled: "huỷ khi chưa ghép đôi" };
+  var EV_OTHER = {
+    agreement_changed: "Đổi thoả thuận chia", agreement_default_ratio_changed: "Đổi thoả thuận chia",
+    agreement_category_ratio_changed: "Đổi thoả thuận chia", ratio_changed: "Đổi tỷ lệ chia",
+    agreement_proposal_era_resnapshotted: "Chia lại khoản cũ", personal_transfer: "Chuyển về sổ riêng",
+    fund_negative: "Quỹ bị âm", fund_deleted: "Xoá quỹ", data_import: "Nhập dữ liệu từ file"
+  };
+  function evLabel(ev){
+    var a = ev.action, t = ev.type;
+    if (t === "expense") return a === "updated" ? "Sửa khoản chi" : a === "deleted" ? "Xoá khoản chi" : "Phát sinh chi";
+    if (t === "income") return a === "updated" ? "Sửa khoản thu" : a === "deleted" ? "Xoá khoản thu" : "Phát sinh thu";
+    if (t === "settlement_recorded") return "Ghi thanh toán";
+    if (t === "settlement_undone") return "Hoàn tác thanh toán";
+    if (t === "recurring_rule" || t === "income_rule") {
+      var what = t === "recurring_rule" ? "chi định kỳ" : "thu định kỳ";
+      if (a === "needs_attention") return (t === "recurring_rule" ? "Chi" : "Thu") + " định kỳ cần xử lý";
+      if (a === "period_skipped") return "Bỏ qua một kỳ " + what;
+      return (RULE_ACT[a] || "Đổi") + " " + what;
+    }
+    if (t === "signup") return "Đăng ký" + (a ? " · " + a.split(",").map(function(p){ return BUCKET[p] || p; }).join(", ") : "");
+    if (t === "space_created") return "Tạo space chung";
+    if (t === "space_joined") return "Vào space chung";
+    if (t === "space_archived") return "Đóng space" + (a ? " · " + (ARCHIVE[a] || a) : "");
+    return EV_OTHER[t] || t;
+  }
+  function evBadge(ev){
+    if (ev.action === "deleted" || ev.type === "settlement_undone" || ev.action === "needs_attention" || ev.type === "fund_negative") return "badge warn";
+    if ((ev.type === "expense" || ev.type === "income") && ev.action !== "updated") return "badge on";
+    if (ev.type === "signup" || ev.type === "space_joined") return "badge on";
+    return "badge";
+  }
+  // who an actor number is: the name and email they signed up with; a
+  // number the answer did not name (an older server) stays "Người N"
+  function personOf(n){
+    var ps = (state.events && state.events.persons) || [];
+    for (var i = 0; i < ps.length; i++) if (ps[i].number === n) return ps[i];
+    return null;
+  }
+  function personName(n){ var p = personOf(n); return p && p.name ? p.name : "Người " + n; }
+  function personEmail(n){ var p = personOf(n); return p && p.email ? p.email : ""; }
+  function evMatches(ev, g){
+    if (state.evActor != null && ev.actor !== state.evActor) return false;
+    if (state.evSpace != null && ev.space !== state.evSpace) return false;
+    if (g === "all") return true;
+    if (g === "other") return EV_KNOWN.indexOf(ev.type) < 0;
+    return (EV_GROUP[g] || []).indexOf(ev.type) >= 0;
+  }
+
+  function renderEvents(){
+    var E = state.events;
+    if (!E) {
+      $("n-events").textContent = "";
+      $("e-sum").textContent = ""; $("e-chips").innerHTML = ""; $("e-count").textContent = "";
+      $("e-list").innerHTML = state.eventsError ? '<div class="card dim">' + esc(state.eventsError) + '</div>' : "";
+      return;
+    }
+    var all = E.events || [];
+    $("n-events").textContent = fmtInt(all.length) + (E.truncated ? "+" : "");
+
+    var n = function(f){ return all.filter(f).length; };
+    var created = function(t){ return function(ev){ return ev.type === t && ev.action !== "updated" && ev.action !== "deleted"; }; };
+    $("e-sum").innerHTML = "24 giờ qua: <b>" + fmtInt(n(created("expense"))) + "</b> lần phát sinh chi · <b>" +
+      fmtInt(n(created("income"))) + "</b> lần phát sinh thu · <b>" + fmtInt(n(function(ev){ return ev.type === "settlement_recorded"; })) +
+      "</b> thanh toán · <b>" + fmtInt(n(function(ev){ return ev.type === "signup"; })) + "</b> đăng ký — từ <b>" +
+      fmtInt(E.people) + "</b> người, <b>" + fmtInt(E.spaces) + "</b> space chung" + (E.truncated ? " (chỉ " + fmtInt(all.length) + " sự kiện mới nhất)" : "") +
+      '. <span class="dim">Không có số tiền hay ghi chú; “Space 2” chỉ là số thứ tự trong danh sách này và đổi sau mỗi lần đọc.</span>';
+
+    var chips = "";
+    if (state.evActor != null) chips += '<span class="chip">' + esc(personName(state.evActor)) + '<button type="button" data-clear="actor" aria-label="Bỏ lọc người">×</button></span> ';
+    if (state.evSpace != null) chips += '<span class="chip">Space ' + state.evSpace + '<button type="button" data-clear="space" aria-label="Bỏ lọc space">×</button></span>';
+    $("e-chips").innerHTML = chips;
+
+    var rows = all.filter(function(ev){ return evMatches(ev, $("e-f").value); });
+    $("e-count").textContent = fmtInt(rows.length) + " / " + fmtInt(all.length) + " sự kiện";
+    if (!rows.length) { $("e-list").innerHTML = '<div class="card empty">Không có sự kiện nào khớp trong 24 giờ qua.</div>'; return; }
+
+    var html = "", lastDay = "";
+    rows.forEach(function(ev){
+      var d = new Date(ev.at), day = d.toLocaleDateString("vi-VN", { weekday: "long", day: "2-digit", month: "2-digit" });
+      if (day !== lastDay) { html += '<div class="day">' + esc(day) + '</div>'; lastDay = day; }
+      var email = ev.actor != null ? personEmail(ev.actor) : "";
+      var actor = ev.actor != null
+        ? '<button type="button" class="link" data-actor="' + ev.actor + '">' + esc(personName(ev.actor)) + '</button>' +
+          (email ? ' · <span class="dim mail">' + esc(email) + '</span>' : '')
+        : '<span class="dim">' + (ev.type === "expense" || ev.type === "income" ? "tự động (định kỳ)" : "hệ thống") + '</span>';
+      var where = ev.space != null
+        ? ' · <button type="button" class="link" data-space="' + ev.space + '">Space ' + ev.space + '</button>'
+        : ev.space_kind === "personal" ? ' · <span class="dim">sổ riêng</span>' : '';
+      html += '<div class="ev"><div class="tm">' + d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }) + '</div><div>' +
+        '<span class="' + evBadge(ev) + '">' + esc(evLabel(ev)) + '</span>' +
+        '<div class="l2">' + actor + where + '</div></div></div>';
+    });
+    $("e-list").innerHTML = html;
+  }
+  $("e-f").addEventListener("change", renderEvents);
+  $("e-chips").addEventListener("click", function(e){
+    var b = e.target.closest("button[data-clear]"); if (!b) return;
+    if (b.getAttribute("data-clear") === "actor") state.evActor = null; else state.evSpace = null;
+    renderEvents();
+  });
+  // a person or a space: just their steps
+  $("e-list").addEventListener("click", function(e){
+    var b = e.target.closest("button[data-actor],button[data-space]"); if (!b) return;
+    if (b.hasAttribute("data-actor")) { state.evActor = Number(b.getAttribute("data-actor")); state.evSpace = null; }
+    else { state.evSpace = Number(b.getAttribute("data-space")); state.evActor = null; }
+    $("e-f").value = "all";
+    renderEvents();
+  });
 
   // ── feedback (Settings › "Góp ý & báo lỗi", migration 000088) ───────
   // The "Đã xử lý" tick (migration 000094): the list is read by status on
@@ -763,7 +975,7 @@
     $("tabs").hidden = false;
     renderCounts(state.stats);
     feedbackBadge();
-    renderFeatures(); renderOverviewDetail(); renderFeedback();
+    renderFeatures(); renderOverviewDetail(); renderEvents(); renderFeedback();
     showTab(state.tab);
     $("foot").textContent = "Hoạt động gần nhất: " + fmtTime(state.stats.last_activity_at) + " · Đọc lúc: " + fmtTime(state.stats.generated_at);
   }
@@ -800,18 +1012,22 @@
     $("go").disabled = true; say("Đang đọc… (instance Render đang ngủ có thể mất 30–50 giây)", "ok");
 
     var ctl = new AbortController(); var t = setTimeout(function(){ ctl.abort(); }, 70000);
-    var featuresURL = base + "/v1/internal/stats/features?days=" + encodeURIComponent($("days").value);
+    var range = $("days").value;
+    var featuresURL = base + "/v1/internal/stats/features?" + rangeQuery(range);
     var seq = ++fbSeq;
     Promise.all([
       getJSON(base + "/v1/internal/stats", secret, ctl.signal),
       // the counts still render when the features route is missing (older backend)
       getJSON(featuresURL, secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; }),
       // and when the feedback route is (a backend before migration 000088)
-      getJSON(feedbackURL(""), secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; })
+      getJSON(feedbackURL(""), secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; }),
+      // and when the events route is (a backend before the 24-hour list)
+      getJSON(base + "/v1/internal/stats/events", secret, ctl.signal).then(function(d){ return { ok: d }; }, function(err){ return { err: err }; })
     ])
       .then(function(r){
         clearTimeout(t);
         state.stats = r[0];
+        state.range = range;
         if (r[1].ok) { state.features = r[1].ok; state.featuresError = null; }
         else {
           state.features = null;
@@ -823,6 +1039,14 @@
           state.featuresError = missing
             ? "Server chưa có /v1/internal/stats/features — bản backend trên Render cũ hơn trang này. Deploy commit mới nhất (Render → Manual Deploy → Deploy latest commit nếu auto-deploy đang tắt), đợi build xong rồi bấm Đọc lại."
             : "Không đọc được số liệu tính năng: " + String((e && e.message) || e);
+        }
+        if (r[3].ok) { state.events = r[3].ok; state.eventsError = null; }
+        else {
+          var ee = r[3].err;
+          state.events = null;
+          state.eventsError = ee && (ee.status === 404 || /Failed to fetch|NetworkError|Load failed/.test(String(ee.message)))
+            ? "Server chưa có /v1/internal/stats/events — deploy commit backend mới nhất rồi bấm Đọc lại."
+            : "Không đọc được sự kiện: " + String((ee && ee.message) || ee);
         }
         // A status picked while this read ran started its own, newer read:
         // what that one brings is kept.
